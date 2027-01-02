@@ -131,7 +131,7 @@ func (c *Controller) syncEdgeApplication(ctx context.Context, edgeApp *appsv1alp
 	}
 	for _, tmplInfo := range tmplInfos {
 		tmpl := tmplInfo.Template
-		if err := c.checkTemplateNamespace(tmpl, edgeApp); err != nil {
+		if err := c.checkObjNamespace(tmpl, edgeApp); err != nil {
 			klog.Errorf("skip template of EdgeApplication %s/%s, %v", edgeApp.Namespace, edgeApp.Name, err)
 			errs = append(errs, err)
 			continue
@@ -312,18 +312,18 @@ func (c *Controller) updateStatus(ctx context.Context, edgeApp *appsv1alpha1.Edg
 	return c.Client.Status().Patch(ctx, newEdgeApp, client.MergeFrom(edgeApp))
 }
 
-// checkTemplateNamespace returns an error if the template is not a namespaced object
-// in the namespace of the EdgeApplication. Templates are applied with the permissions
-// of the controller, so they must not reach objects outside that namespace.
-func (c *Controller) checkTemplateNamespace(tmpl *unstructured.Unstructured, edgeApp *appsv1alpha1.EdgeApplication) error {
-	namespaced, err := c.Client.IsObjectNamespaced(tmpl)
+// checkObjNamespace returns an error if the object is not a namespaced object in the
+// namespace of the EdgeApplication. The controller applies and deletes these objects
+// with its own permissions, so it must not reach outside that namespace.
+func (c *Controller) checkObjNamespace(obj *unstructured.Unstructured, edgeApp *appsv1alpha1.EdgeApplication) error {
+	namespaced, err := c.Client.IsObjectNamespaced(obj)
 	if err != nil {
 		return fmt.Errorf("failed to get the scope of obj %s/%s of gvk %s, %v",
-			tmpl.GetNamespace(), tmpl.GetName(), tmpl.GroupVersionKind(), err)
+			obj.GetNamespace(), obj.GetName(), obj.GroupVersionKind(), err)
 	}
-	if !namespaced || tmpl.GetNamespace() != edgeApp.Namespace {
+	if !namespaced || obj.GetNamespace() != edgeApp.Namespace {
 		return fmt.Errorf("obj %s/%s of gvk %s is not in the namespace of EdgeApplication %s/%s",
-			tmpl.GetNamespace(), tmpl.GetName(), tmpl.GroupVersionKind(), edgeApp.Namespace, edgeApp.Name)
+			obj.GetNamespace(), obj.GetName(), obj.GroupVersionKind(), edgeApp.Namespace, edgeApp.Name)
 	}
 	return nil
 }
@@ -449,6 +449,17 @@ func (c *Controller) removeResource(ctx context.Context, edgeApp *appsv1alpha1.E
 		Kind:    info.Kind,
 	}
 	unstructuredObj.SetGroupVersionKind(gvk)
+	unstructuredObj.SetNamespace(info.Namespace)
+	unstructuredObj.SetName(info.Name)
+
+	// The annotation can still list resources that an older version of the controller
+	// applied outside the namespace of the EdgeApplication. Leave those in place, the
+	// controller must not delete objects it would not apply.
+	if err := c.checkObjNamespace(unstructuredObj, edgeApp); err != nil {
+		klog.Warningf("skip removing resource of EdgeApplication %s/%s, %v", edgeApp.Namespace, edgeApp.Name, err)
+		return nil
+	}
+
 	if err := c.Client.Get(ctx, types.NamespacedName{Namespace: info.Namespace, Name: info.Name}, unstructuredObj); err != nil && apierrors.IsNotFound(err) {
 		return fmt.Errorf("failed to get obj %s/%s of gvk %s, %v", info.Namespace, info.Name, gvk, err)
 	}

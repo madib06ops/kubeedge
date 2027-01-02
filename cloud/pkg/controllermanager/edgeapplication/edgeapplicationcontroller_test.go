@@ -74,6 +74,17 @@ func TestSyncEdgeApplicationStaysInNamespace(t *testing.T) {
 		Spec:       corev1.ServiceSpec{Selector: map[string]string{"k8s-app": "kube-dns"}},
 	}
 	coreDNS := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceSystem, Name: "coredns"}}
+	// a cluster-scoped object that an older version of the controller applied and owned
+	legacyNodeGroup := &appsv1alpha1.NodeGroup{ObjectMeta: metav1.ObjectMeta{
+		Name: "legacy",
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: edgeApp.APIVersion,
+			Kind:       edgeApp.Kind,
+			Name:       edgeApp.Name,
+			UID:        edgeApp.UID,
+			Controller: pointer.Bool(true),
+		}},
+	}}
 	ownedOld := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
 		Namespace: edgeApp.Namespace,
 		Name:      "old",
@@ -119,6 +130,7 @@ func TestSyncEdgeApplicationStaysInNamespace(t *testing.T) {
 	lastContained, err := json.Marshal([]utils.ResourceInfo{
 		{Group: "apps", Version: "v1", Kind: "Deployment", Namespace: coreDNS.Namespace, Name: coreDNS.Name},
 		{Version: "v1", Kind: "Service", Namespace: ownedOld.Namespace, Name: ownedOld.Name},
+		{Group: appsv1alpha1.GroupName, Version: "v1alpha1", Kind: "NodeGroup", Name: legacyNodeGroup.Name},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +141,7 @@ func TestSyncEdgeApplicationStaysInNamespace(t *testing.T) {
 		WithScheme(scheme).
 		WithRESTMapper(mapper).
 		WithStatusSubresource(&appsv1alpha1.EdgeApplication{}).
-		WithObjects(edgeApp.DeepCopy(), kubeDNS.DeepCopy(), coreDNS.DeepCopy(), ownedOld.DeepCopy()).
+		WithObjects(edgeApp.DeepCopy(), kubeDNS.DeepCopy(), coreDNS.DeepCopy(), ownedOld.DeepCopy(), legacyNodeGroup.DeepCopy()).
 		Build()
 	c := &Controller{
 		Client: cli,
@@ -162,5 +174,8 @@ func TestSyncEdgeApplicationStaysInNamespace(t *testing.T) {
 	err = cli.Get(ctx, client.ObjectKeyFromObject(ownedOld), &corev1.Service{})
 	if !apierrors.IsNotFound(err) {
 		t.Errorf("service %s/%s should be removed, get err: %v", ownedOld.Namespace, ownedOld.Name, err)
+	}
+	if err := cli.Get(ctx, types.NamespacedName{Name: legacyNodeGroup.Name}, &appsv1alpha1.NodeGroup{}); err != nil {
+		t.Errorf("nodegroup %s should not be removed: %v", legacyNodeGroup.Name, err)
 	}
 }
