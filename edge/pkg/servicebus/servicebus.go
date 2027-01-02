@@ -309,7 +309,10 @@ func localTargetURL(port, target string) (string, error) {
 	if !strings.HasPrefix(target, "/") {
 		target = "/" + target
 	}
-	ref, err := url.Parse(target)
+	// The target is parsed behind the host so that a target such as "//a/b" is
+	// read as a path and not as an authority, which would drop its first
+	// segment. It starts with "/" here, so it cannot reach the host itself.
+	ref, err := url.Parse("http://127.0.0.1" + target)
 	if err != nil {
 		return "", fmt.Errorf("target %q is not a path: %v", target, err)
 	}
